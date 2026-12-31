@@ -107,9 +107,107 @@ pub fn send_query_to_profile(
     }
     #[cfg(not(unix))]
     {
-        let _ = (profile_id, line);
-        Err("Truy vấn search/unread qua IPC hiện hỗ trợ Linux/macOS trước.".to_string())
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpStream;
+        use std::time::Duration;
+
+        let Some(addr) = read_windows_query_addr(profile_id) else {
+            return Err(format!("Hồ sơ '{profile_id}' chưa chạy."));
+        };
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500))
+            .map_err(|_| format!("Hồ sơ '{profile_id}' chưa chạy."))?;
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        stream
+            .write_all(format!("{}\n", line.trim()).as_bytes())
+            .map_err(|e| format!("Không gửi được lệnh IPC: {e}"))?;
+        let _ = stream.flush();
+        let mut resp = String::new();
+        stream
+            .read_to_string(&mut resp)
+            .map_err(|e| format!("Không đọc được phản hồi IPC: {e}"))?;
+        let parsed: CliQueryResponse = serde_json::from_str(resp.trim())
+            .map_err(|e| format!("Phản hồi IPC không hợp lệ: {e}"))?;
+        Ok(parsed.results)
     }
+}
+
+/// Xử lý một dòng truy vấn `SEARCH <limit> <query>` hoặc `UNREAD <limit>` thành JSON 1 dòng.
+fn handle_cli_query_line(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim();
+    let payload = if let Some(rest) = trimmed.strip_prefix("SEARCH ") {
+        let mut parts = rest.splitn(2, ' ');
+        let limit = parts
+            .next()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(10);
+        let query = parts.next().unwrap_or("");
+        CliQueryResponse {
+            ok: true,
+            results: query_cli_search(query, limit),
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("UNREAD") {
+        let limit = rest.trim().parse::<usize>().unwrap_or(20);
+        CliQueryResponse {
+            ok: true,
+            results: query_cli_unread(limit),
+        }
+    } else {
+        return None;
+    };
+    serde_json::to_string(&payload).ok()
+}
+
+#[cfg(target_os = "windows")]
+fn windows_query_port_path(profile_id: &str) -> Option<std::path::PathBuf> {
+    let root = zalo_app::root_data_dir().ok()?;
+    Some(zalo_app::profile::profile_data_dir(&root, profile_id).join("cli-query.port"))
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_query_addr(profile_id: &str) -> Option<std::net::SocketAddr> {
+    let path = windows_query_port_path(profile_id)?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let port: u16 = raw.trim().parse().ok()?;
+    Some(std::net::SocketAddr::from(([127, 0, 0, 1], port)))
+}
+
+#[cfg(target_os = "windows")]
+fn start_windows_query_server(profile_id: &str) {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) else {
+        return;
+    };
+    let Ok(local_addr) = listener.local_addr() else {
+        return;
+    };
+    if let Some(path) = windows_query_port_path(profile_id) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&path, local_addr.port().to_string());
+    }
+    let _ = std::thread::Builder::new()
+        .name(format!("zalux-cli-q-{profile_id}"))
+        .spawn(move || {
+            for incoming in listener.incoming() {
+                let Ok(mut stream) = incoming else {
+                    continue;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+                let mut buf = [0u8; 512];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let cmd = std::str::from_utf8(&buf[..n]).unwrap_or("");
+                if let Some(json) = handle_cli_query_line(cmd) {
+                    let _ = stream.write_all(format!("{json}\n").as_bytes());
+                    let _ = stream.flush();
+                }
+            }
+        });
 }
 
 /// Lệnh điều khiển gửi tới một tiến trình hồ sơ Zalux đang chạy.
@@ -684,34 +782,9 @@ fn acquire_unix(profile_id: &str, link: Option<&str>) -> Option<InstanceGuard> {
                 let mut buf = [0u8; 512];
                 let n = stream.read(&mut buf).unwrap_or(0);
                 let cmd = std::str::from_utf8(&buf[..n]).unwrap_or("").trim();
-                if let Some(rest) = cmd.strip_prefix("SEARCH ") {
-                    let mut parts = rest.splitn(2, ' ');
-                    let limit = parts
-                        .next()
-                        .and_then(|s| s.parse::<usize>().ok())
-                        .unwrap_or(10);
-                    let query = parts.next().unwrap_or("");
-                    let payload = CliQueryResponse {
-                        ok: true,
-                        results: query_cli_search(query, limit),
-                    };
-                    if let Ok(json) = serde_json::to_string(&payload) {
-                        let _ = stream.write_all(format!("{json}\n").as_bytes());
-                        let _ = stream.flush();
-                    }
-                } else if let Some(rest) = cmd.strip_prefix("UNREAD") {
-                    let limit = rest
-                        .trim()
-                        .parse::<usize>()
-                        .unwrap_or(20);
-                    let payload = CliQueryResponse {
-                        ok: true,
-                        results: query_cli_unread(limit),
-                    };
-                    if let Ok(json) = serde_json::to_string(&payload) {
-                        let _ = stream.write_all(format!("{json}\n").as_bytes());
-                        let _ = stream.flush();
-                    }
+                if let Some(json) = handle_cli_query_line(cmd) {
+                    let _ = stream.write_all(format!("{json}\n").as_bytes());
+                    let _ = stream.flush();
                 } else {
                     dispatch_ipc_command(cmd);
                 }
@@ -831,6 +904,7 @@ fn acquire_windows(profile_id: &str, link: Option<&str>) -> Option<InstanceGuard
     };
     let stop_name = to_wide(&stop_name_s);
     let ev_stop = unsafe { CreateEventW(ptr::null(), 0, 0, stop_name.as_ptr()) };
+    start_windows_query_server(profile_id);
     let ipc_thread = if !ev_show.is_null()
         && !ev_quit.is_null()
         && !ev_rel_cam.is_null()
