@@ -301,6 +301,85 @@ pub fn acquire_or_activate_with_link(link: Option<&str>) -> Option<InstanceGuard
     Some(guard)
 }
 
+/// Phân tích lệnh IPC `OPEN_THREAD <thread_id>`; trả về `thread_id` đã cắt khoảng
+/// trắng nếu hợp lệ, ngược lại `None`.
+pub fn parse_open_thread_command(raw: &str) -> Option<String> {
+    let id = raw.trim().strip_prefix("OPEN_THREAD ")?.trim();
+    if id.is_empty() || id.len() > 128 || id.chars().any(char::is_whitespace) {
+        None
+    } else {
+        Some(id.to_string())
+    }
+}
+
+/// Gửi yêu cầu mở thẳng một hội thoại (`thread_id`) tới hồ sơ đang chạy.
+pub fn send_open_thread_to_profile(profile_id: &str, thread_id: &str) -> bool {
+    let clean = thread_id.trim();
+    if clean.is_empty() || clean.len() > 128 || clean.chars().any(char::is_whitespace) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+
+        let sock_path = unix_socket_path_for(profile_id);
+        let Ok(mut stream) = UnixStream::connect(&sock_path) else {
+            return false;
+        };
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let line = format!("OPEN_THREAD {clean}\n");
+        if stream.write_all(line.as_bytes()).is_err() {
+            return false;
+        }
+        let _ = stream.flush();
+        true
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(path) = pending_thread_path(profile_id) {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let tmp = path.with_extension("txt.tmp");
+            if std::fs::write(&tmp, clean).is_ok() {
+                if std::fs::rename(&tmp, &path).is_err() {
+                    let _ = std::fs::remove_file(&path);
+                    let _ = std::fs::rename(&tmp, &path);
+                }
+            }
+        }
+        send_command_to_profile(profile_id, ProfileIpcCmd::Show)
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = (profile_id, clean);
+        false
+    }
+}
+
+/// Đường dẫn tệp chuyển tiếp `thread_id` trên Windows.
+#[cfg(target_os = "windows")]
+fn pending_thread_path(profile_id: &str) -> Option<std::path::PathBuf> {
+    let root = zalo_app::root_data_dir().ok()?;
+    Some(zalo_app::profile::profile_data_dir(&root, profile_id).join("pending-thread.txt"))
+}
+
+/// Đọc + xoá `thread_id` chờ trong `pending-thread.txt` nếu có và hợp lệ.
+#[cfg(target_os = "windows")]
+fn take_pending_thread(profile_id: &str) -> Option<String> {
+    let path = pending_thread_path(profile_id)?;
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let id = raw.trim();
+    if id.is_empty() || id.len() > 128 || id.chars().any(char::is_whitespace) {
+        None
+    } else {
+        Some(id.to_string())
+    }
+}
+
 /// Gửi lệnh điều khiển (`Show` / `Quit` / `ReleaseCamera`) tới một hồ sơ đang chạy.
 /// Trả `true` nếu kết nối và gửi tín hiệu thành công tới tiến trình đang sống.
 pub fn send_command_to_profile(profile_id: &str, cmd: ProfileIpcCmd) -> bool {
@@ -379,6 +458,11 @@ fn validated_open_link(cmd: &str) -> Option<String> {
 #[cfg(unix)]
 fn dispatch_ipc_command(raw: &str) {
     let cmd = raw.trim();
+    if let Some(thread_id) = parse_open_thread_command(cmd) {
+        super::tray::request_show_main();
+        super::tray::request_open_thread(thread_id);
+        return;
+    }
     if parse_open_link_command(cmd).is_some() {
         // Chỉ chuyển tiếp link mời nhóm đã chuẩn hoá (phòng thủ: tiến trình gửi
         // có thể bị giả mạo cục bộ) rồi mới đẩy tới luồng UI (#239).
@@ -641,6 +725,9 @@ fn acquire_windows(profile_id: &str, link: Option<&str>) -> Option<InstanceGuard
                     // Link mời nhóm chuyển tiếp qua pending-link.txt (#239).
                     if let Some(link) = take_pending_link(&profile_id_owned) {
                         super::tray::request_open_link(link);
+                    }
+                    if let Some(thread_id) = take_pending_thread(&profile_id_owned) {
+                        super::tray::request_open_thread(thread_id);
                     }
                 } else if r == WAIT_OBJECT_0 + 1 {
                     super::tray::request_quit();

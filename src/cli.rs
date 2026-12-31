@@ -6,12 +6,15 @@
 
 use serde::Serialize;
 
-use crate::system::single_instance::{ProfileIpcCmd, send_command_to_profile};
+use crate::system::single_instance::{
+    ProfileIpcCmd, send_command_to_profile, send_open_thread_to_profile,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CliCommand {
     Show,
     Quit,
+    Open { thread_id: String },
     Status { json: bool },
     Help,
 }
@@ -44,6 +47,12 @@ where
     Some(match sub.as_str() {
         "show" | "focus" => Ok(CliCommand::Show),
         "quit" | "stop" => Ok(CliCommand::Quit),
+        "open" => match rest.first() {
+            Some(id) if !id.trim().is_empty() && !id.starts_with('-') => Ok(CliCommand::Open {
+                thread_id: id.trim().to_string(),
+            }),
+            _ => Err("Thiếu <thread_id>. Ví dụ: `zalux-r cli open 123456789`".to_string()),
+        },
         "status" => {
             let json = rest.iter().any(|a| a == "--json");
             Ok(CliCommand::Status { json })
@@ -62,6 +71,7 @@ zalux-r cli — điều khiển Zalux đang chạy
 
 CÁCH DÙNG:
   zalux-r cli show [--profile <id>]     Đưa cửa sổ Zalux lên trước
+  zalux-r cli open <thread_id>          Mở thẳng một cuộc trò chuyện/nhóm
   zalux-r cli quit [--profile <id>]     Đóng tiến trình Zalux đang chạy
   zalux-r cli status [--json]           Xem trạng thái các hồ sơ (PID, chưa đọc, đang gọi)
   zalux-r cli help                      Hiển thị hướng dẫn này"
@@ -156,6 +166,14 @@ pub fn maybe_run_from_args() -> Option<i32> {
                 1
             }
         }
+        CliCommand::Open { thread_id } => {
+            if send_open_thread_to_profile(profile_id, &thread_id) {
+                0
+            } else {
+                eprintln!("Zalux: không mở được hội thoại '{thread_id}' (hồ sơ '{profile_id}' chưa chạy hoặc id không hợp lệ).");
+                1
+            }
+        }
         CliCommand::Quit => {
             if send_command_to_profile(profile_id, ProfileIpcCmd::Quit) {
                 0
@@ -186,6 +204,13 @@ mod tests {
         assert_eq!(parse_args(["cli", "focus"]), Some(Ok(CliCommand::Show)));
         assert_eq!(parse_args(["cli", "quit"]), Some(Ok(CliCommand::Quit)));
         assert_eq!(parse_args(["cli", "stop"]), Some(Ok(CliCommand::Quit)));
+        assert_eq!(
+            parse_args(["cli", "open", "123456789"]),
+            Some(Ok(CliCommand::Open {
+                thread_id: "123456789".to_string()
+            }))
+        );
+        assert!(matches!(parse_args(["cli", "open"]), Some(Err(_))));
         assert_eq!(
             parse_args(["cli", "status"]),
             Some(Ok(CliCommand::Status { json: false }))
