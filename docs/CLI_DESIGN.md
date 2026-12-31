@@ -1,4 +1,4 @@
-# Thiết kế `zalux-r cli` (tìm kiếm & điều khiển nhanh)
+# Thiết kế `zalux-r` CLI (tìm kiếm & điều khiển nhanh)
 
 Tài liệu này mô tả thiết kế gọn nhẹ, đa nền tảng và an toàn cho CLI của **Zalux** (`zalux-r`), phục vụ terminal và các launcher như **Look**, Raycast, Alfred.
 
@@ -6,21 +6,21 @@ Tài liệu này mô tả thiết kế gọn nhẹ, đa nền tảng và an toà
 
 | Lệnh | Alias | Mô tả |
 | --- | --- | --- |
-| `zalux-r cli show [--profile <id>]` | `s`, `focus` | Đưa cửa sổ Zalux đang chạy lên trước |
-| `zalux-r cli open <id> [--profile <id>]` | `o` | Mở thẳng một cuộc trò chuyện/nhóm qua `tray::request_open_thread` |
-| `zalux-r cli status [--json]` | `st` | Liệt kê hồ sơ và trạng thái chạy (`pid`, `unread`, `in_call`) |
-| `zalux-r cli quit [--profile <id>]` | `q`, `stop` | Đóng tiến trình Zalux đang chạy |
-| `zalux-r cli help` | `h`, `-h`, `--help` | Hiển thị hướng dẫn |
+| `zalux-r show [--profile <id>]` | `s`, `focus` | Đưa cửa sổ Zalux đang chạy lên trước |
+| `zalux-r open <id> [--profile <id>]` | `o` | Mở thẳng một cuộc trò chuyện/nhóm qua `tray::request_open_thread` |
+| `zalux-r status [--json]` | `st` | Liệt kê hồ sơ và trạng thái chạy (`pid`, `unread`, `in_call`) |
+| `zalux-r quit [--profile <id>]` | `q`, `stop` | Đóng tiến trình Zalux đang chạy |
+| `zalux-r help` | `h` | Hiển thị hướng dẫn |
 
-## 2. Thiết kế `cli search` & `cli unread` (PR tiếp theo)
+## 2. Thiết kế `search` & `unread` (PR tiếp theo)
 
 ### Cú pháp
 ```bash
-zalux-r cli search <query> [--limit N] [--json] [--profile <id>]
-# Alias ngắn: zalux-r cli find <query>
+zalux-r search <query> [--limit N] [--json] [--profile <id>]
+# Alias ngắn: zalux-r find <query>
 
-zalux-r cli unread [--limit N] [--json] [--profile <id>]
-# Alias ngắn: zalux-r cli u
+zalux-r unread [--limit N] [--json] [--profile <id>]
+# Alias ngắn: zalux-r u
 ```
 
 ### Nguyên tắc bảo mật & kiến trúc
@@ -65,5 +65,5 @@ Response từ tiến trình Zalux:
 name    = "Open Zalux"
 aliases = ["zalux"]
 icon    = "💬"
-do      = ['"C:\Users\ethan\AppData\Local\Programs\Zalux\zalux-r.exe" cli show']
+do      = ['"C:\Users\ethan\AppData\Local\Programs\Zalux\zalux-r.exe" show']
 ```

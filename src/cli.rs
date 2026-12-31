@@ -1,4 +1,4 @@
-//! Giao diện dòng lệnh nhẹ (`zalux-r cli <subcommand>`) để điều khiển hồ sơ Zalux
+//! Giao diện dòng lệnh nhẹ (`zalux-r <subcommand>`) để điều khiển hồ sơ Zalux
 //! đang chạy từ terminal hoặc các launcher như Look, Raycast, Alfred…
 //!
 //! Chạy thuần trên cơ chế IPC single-instance và registry hồ sơ sẵn có — không mở
@@ -29,7 +29,8 @@ struct ProfileStatusJson {
     in_call: bool,
 }
 
-/// Phân tích đối số sau `argv[0]`. Trả `Some(cmd)` khi người dùng gọi `zalux-r cli ...`,
+/// Phân tích đối số sau `argv[0]`. Trả `Some(cmd)` khi người dùng gọi một lệnh CLI
+/// ngắn (`zalux-r show`, `zalux-r open <id>`, `zalux-r status`, `zalux-r quit`, `zalux-r help`),
 /// `None` khi khởi chạy bình thường ở chế độ GUI.
 pub fn parse_args<I, S>(args: I) -> Option<Result<CliCommand, String>>
 where
@@ -37,12 +38,7 @@ where
     S: AsRef<str>,
 {
     let mut iter = args.into_iter().map(|a| a.as_ref().to_string());
-    let first = iter.next()?;
-    if first != "cli" {
-        return None;
-    }
-
-    let sub = iter.next().unwrap_or_else(|| "help".to_string());
+    let sub = iter.next()?;
     let rest: Vec<String> = iter.collect();
     Some(match sub.as_str() {
         "show" | "focus" | "s" => Ok(CliCommand::Show),
@@ -51,30 +47,28 @@ where
             Some(id) if !id.trim().is_empty() && !id.starts_with('-') => Ok(CliCommand::Open {
                 thread_id: id.trim().to_string(),
             }),
-            _ => Err("Thiếu <id>. Ví dụ: `zalux-r cli open 123456789`".to_string()),
+            _ => Err("Thiếu <id>. Ví dụ: `zalux-r open 123456789`".to_string()),
         },
         "status" | "st" => {
             let json = rest.iter().any(|a| a == "--json");
             Ok(CliCommand::Status { json })
         }
-        "help" | "h" | "-h" | "--help" => Ok(CliCommand::Help),
-        other => Err(format!(
-            "Lệnh CLI không hợp lệ: '{other}'. Chạy `zalux-r cli help` để xem hướng dẫn."
-        )),
+        "help" | "h" => Ok(CliCommand::Help),
+        _ => return None,
     })
 }
 
 fn print_help() {
     println!(
         "\
-zalux-r cli — điều khiển Zalux đang chạy
+zalux-r — điều khiển Zalux đang chạy
 
 CÁCH DÙNG:
-  zalux-r cli show|s [--profile <id>]   Đưa cửa sổ Zalux lên trước
-  zalux-r cli open|o <id>               Mở thẳng một cuộc trò chuyện/nhóm
-  zalux-r cli status|st [--json]        Xem trạng thái các hồ sơ (PID, chưa đọc, đang gọi)
-  zalux-r cli quit|q [--profile <id>]   Đóng tiến trình Zalux đang chạy
-  zalux-r cli help|h                    Hiển thị hướng dẫn này"
+  zalux-r show|s [--profile <id>]   Đưa cửa sổ Zalux lên trước
+  zalux-r open|o <id>               Mở thẳng một cuộc trò chuyện/nhóm
+  zalux-r status|st [--json]        Xem trạng thái các hồ sơ (PID, chưa đọc, đang gọi)
+  zalux-r quit|q [--profile <id>]   Đóng tiến trình Zalux đang chạy
+  zalux-r help|h                    Hiển thị hướng dẫn này"
     );
 }
 
@@ -200,27 +194,29 @@ mod tests {
 
     #[test]
     fn parse_args_handles_cli_subcommands() {
-        assert_eq!(parse_args(["cli", "show"]), Some(Ok(CliCommand::Show)));
-        assert_eq!(parse_args(["cli", "focus"]), Some(Ok(CliCommand::Show)));
-        assert_eq!(parse_args(["cli", "quit"]), Some(Ok(CliCommand::Quit)));
-        assert_eq!(parse_args(["cli", "stop"]), Some(Ok(CliCommand::Quit)));
+        assert_eq!(parse_args(["show"]), Some(Ok(CliCommand::Show)));
+        assert_eq!(parse_args(["focus"]), Some(Ok(CliCommand::Show)));
+        assert_eq!(parse_args(["s"]), Some(Ok(CliCommand::Show)));
+        assert_eq!(parse_args(["quit"]), Some(Ok(CliCommand::Quit)));
+        assert_eq!(parse_args(["stop"]), Some(Ok(CliCommand::Quit)));
+        assert_eq!(parse_args(["q"]), Some(Ok(CliCommand::Quit)));
         assert_eq!(
-            parse_args(["cli", "open", "123456789"]),
+            parse_args(["open", "123456789"]),
             Some(Ok(CliCommand::Open {
                 thread_id: "123456789".to_string()
             }))
         );
-        assert!(matches!(parse_args(["cli", "open"]), Some(Err(_))));
+        assert!(matches!(parse_args(["open"]), Some(Err(_))));
         assert_eq!(
-            parse_args(["cli", "status"]),
+            parse_args(["status"]),
             Some(Ok(CliCommand::Status { json: false }))
         );
         assert_eq!(
-            parse_args(["cli", "status", "--json"]),
+            parse_args(["st", "--json"]),
             Some(Ok(CliCommand::Status { json: true }))
         );
-        assert_eq!(parse_args(["cli"]), Some(Ok(CliCommand::Help)));
-        assert_eq!(parse_args(["cli", "--help"]), Some(Ok(CliCommand::Help)));
-        assert!(matches!(parse_args(["cli", "unknown"]), Some(Err(_))));
+        assert_eq!(parse_args(["help"]), Some(Ok(CliCommand::Help)));
+        assert_eq!(parse_args(["h"]), Some(Ok(CliCommand::Help)));
+        assert_eq!(parse_args(["https://zalo.me/g/abc123"]), None);
     }
 }
