@@ -45,19 +45,19 @@ where
     let sub = iter.next().unwrap_or_else(|| "help".to_string());
     let rest: Vec<String> = iter.collect();
     Some(match sub.as_str() {
-        "show" | "focus" => Ok(CliCommand::Show),
-        "quit" | "stop" => Ok(CliCommand::Quit),
-        "open" => match rest.first() {
+        "show" | "focus" | "s" => Ok(CliCommand::Show),
+        "quit" | "stop" | "q" => Ok(CliCommand::Quit),
+        "open" | "o" => match rest.first() {
             Some(id) if !id.trim().is_empty() && !id.starts_with('-') => Ok(CliCommand::Open {
                 thread_id: id.trim().to_string(),
             }),
-            _ => Err("Thiếu <thread_id>. Ví dụ: `zalux-r cli open 123456789`".to_string()),
+            _ => Err("Thiếu <id>. Ví dụ: `zalux-r cli open 123456789`".to_string()),
         },
-        "status" => {
+        "status" | "st" => {
             let json = rest.iter().any(|a| a == "--json");
             Ok(CliCommand::Status { json })
         }
-        "help" | "-h" | "--help" => Ok(CliCommand::Help),
+        "help" | "h" | "-h" | "--help" => Ok(CliCommand::Help),
         other => Err(format!(
             "Lệnh CLI không hợp lệ: '{other}'. Chạy `zalux-r cli help` để xem hướng dẫn."
         )),
@@ -70,11 +70,11 @@ fn print_help() {
 zalux-r cli — điều khiển Zalux đang chạy
 
 CÁCH DÙNG:
-  zalux-r cli show [--profile <id>]     Đưa cửa sổ Zalux lên trước
-  zalux-r cli open <thread_id>          Mở thẳng một cuộc trò chuyện/nhóm
-  zalux-r cli quit [--profile <id>]     Đóng tiến trình Zalux đang chạy
-  zalux-r cli status [--json]           Xem trạng thái các hồ sơ (PID, chưa đọc, đang gọi)
-  zalux-r cli help                      Hiển thị hướng dẫn này"
+  zalux-r cli show|s [--profile <id>]   Đưa cửa sổ Zalux lên trước
+  zalux-r cli open|o <id>               Mở thẳng một cuộc trò chuyện/nhóm
+  zalux-r cli status|st [--json]        Xem trạng thái các hồ sơ (PID, chưa đọc, đang gọi)
+  zalux-r cli quit|q [--profile <id>]   Đóng tiến trình Zalux đang chạy
+  zalux-r cli help|h                    Hiển thị hướng dẫn này"
     );
 }
 
