@@ -7,7 +7,8 @@
 use serde::Serialize;
 
 use crate::system::single_instance::{
-    ProfileIpcCmd, send_command_to_profile, send_open_thread_to_profile,
+    CliThreadSummary, ProfileIpcCmd, send_command_to_profile, send_open_thread_to_profile,
+    send_query_to_profile,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,6 +16,8 @@ pub enum CliCommand {
     Show,
     Quit,
     Open { thread_id: String },
+    Search { query: String, limit: usize, json: bool },
+    Unread { limit: usize, json: bool },
     Status { json: bool },
     Help,
 }
@@ -49,6 +52,18 @@ where
             }),
             _ => Err("Thiếu <id>. Ví dụ: `zalux-r open 123456789`".to_string()),
         },
+        "search" | "find" => {
+            let (limit, json, words) = parse_list_flags(&rest, 10);
+            Ok(CliCommand::Search {
+                query: words.join(" "),
+                limit,
+                json,
+            })
+        }
+        "unread" | "u" => {
+            let (limit, json, _) = parse_list_flags(&rest, 20);
+            Ok(CliCommand::Unread { limit, json })
+        }
         "status" | "st" => {
             let json = rest.iter().any(|a| a == "--json");
             Ok(CliCommand::Status { json })
@@ -58,17 +73,109 @@ where
     })
 }
 
+fn parse_list_flags(args: &[String], default_limit: usize) -> (usize, bool, Vec<String>) {
+    let mut limit = default_limit;
+    let mut json = false;
+    let mut words = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--limit" | "-n" => {
+                if let Some(n) = args.get(i + 1).and_then(|v| v.parse::<usize>().ok()) {
+                    limit = n.clamp(1, 50);
+                    i += 1;
+                }
+            }
+            other => words.push(other.to_string()),
+        }
+        i += 1;
+    }
+    (limit, json, words)
+}
+
+fn display_and_pick(profile_id: &str, results: &[CliThreadSummary], json: bool) -> i32 {
+    if json {
+        match serde_json::to_string_pretty(results) {
+            Ok(text) => {
+                println!("{text}");
+                return 0;
+            }
+            Err(err) => {
+                eprintln!("Zalux: lỗi serialize JSON: {err}");
+                return 1;
+            }
+        }
+    }
+    if results.is_empty() {
+        println!("Không có cuộc trò chuyện phù hợp.");
+        return 0;
+    }
+    for (idx, t) in results.iter().enumerate() {
+        let label = if t.alias.trim().is_empty() {
+            &t.name
+        } else {
+            &t.alias
+        };
+        let unread_tag = if t.unread > 0 {
+            format!(" ({} chưa đọc)", t.unread)
+        } else {
+            String::new()
+        };
+        let preview = if t.preview.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", t.preview.trim())
+        };
+        println!(
+            "{:>2}. [{}] {}{}{}",
+            idx + 1,
+            t.kind,
+            label,
+            unread_tag,
+            preview
+        );
+    }
+    use std::io::{self, Write as _};
+    print!("Chọn số để mở (Enter để thoát): ");
+    let _ = io::stdout().flush();
+    let mut input = String::new();
+    if io::stdin().read_line(&mut input).is_err() {
+        return 0;
+    }
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let Ok(choice) = trimmed.parse::<usize>() else {
+        eprintln!("Lựa chọn không hợp lệ.");
+        return 2;
+    };
+    let Some(target) = choice.checked_sub(1).and_then(|i| results.get(i)) else {
+        eprintln!("Số ngoài danh sách.");
+        return 2;
+    };
+    if send_open_thread_to_profile(profile_id, &target.id) {
+        0
+    } else {
+        eprintln!("Zalux: không mở được hội thoại '{}'.", target.id);
+        1
+    }
+}
+
 fn print_help() {
     println!(
         "\
 zalux-r — điều khiển Zalux đang chạy
 
 CÁCH DÙNG:
-  zalux-r show|s [--profile <id>]   Đưa cửa sổ Zalux lên trước
-  zalux-r open|o <id>               Mở thẳng một cuộc trò chuyện/nhóm
-  zalux-r status|st [--json]        Xem trạng thái các hồ sơ (PID, chưa đọc, đang gọi)
-  zalux-r quit|q [--profile <id>]   Đóng tiến trình Zalux đang chạy
-  zalux-r help|h                    Hiển thị hướng dẫn này"
+  zalux-r show|s [--profile <id>]       Đưa cửa sổ Zalux lên trước
+  zalux-r search|find <từ khóa>         Tìm người/nhóm và chọn để mở
+  zalux-r unread|u [--limit N] [--json] Danh sách tin nhắn chưa đọc và chọn để mở
+  zalux-r open|o <id>                   Mở thẳng một cuộc trò chuyện/nhóm
+  zalux-r status|st [--json]            Xem trạng thái các hồ sơ (PID, chưa đọc, đang gọi)
+  zalux-r quit|q [--profile <id>]       Đóng tiến trình Zalux đang chạy
+  zalux-r help|h                        Hiển thị hướng dẫn này"
     );
 }
 
@@ -168,6 +275,26 @@ pub fn maybe_run_from_args() -> Option<i32> {
                 1
             }
         }
+        CliCommand::Search { query, limit, json } => {
+            let line = format!("SEARCH {limit} {query}");
+            match send_query_to_profile(profile_id, &line) {
+                Ok(results) => display_and_pick(profile_id, &results, json),
+                Err(err) => {
+                    eprintln!("Zalux: {err}");
+                    1
+                }
+            }
+        }
+        CliCommand::Unread { limit, json } => {
+            let line = format!("UNREAD {limit}");
+            match send_query_to_profile(profile_id, &line) {
+                Ok(results) => display_and_pick(profile_id, &results, json),
+                Err(err) => {
+                    eprintln!("Zalux: {err}");
+                    1
+                }
+            }
+        }
         CliCommand::Quit => {
             if send_command_to_profile(profile_id, ProfileIpcCmd::Quit) {
                 0
@@ -217,6 +344,21 @@ mod tests {
         );
         assert_eq!(parse_args(["help"]), Some(Ok(CliCommand::Help)));
         assert_eq!(parse_args(["h"]), Some(Ok(CliCommand::Help)));
+        assert_eq!(
+            parse_args(["search", "nhom", "dev", "--limit", "5"]),
+            Some(Ok(CliCommand::Search {
+                query: "nhom dev".to_string(),
+                limit: 5,
+                json: false
+            }))
+        );
+        assert_eq!(
+            parse_args(["u", "--json"]),
+            Some(Ok(CliCommand::Unread {
+                limit: 20,
+                json: true
+            }))
+        );
         assert_eq!(parse_args(["https://zalo.me/g/abc123"]), None);
     }
 }

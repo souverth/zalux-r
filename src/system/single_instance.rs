@@ -12,6 +12,106 @@
 use tracing::{debug, info};
 use zalo_app::profile::{DEFAULT_PROFILE_ID, active_profile_id};
 
+/// Tóm tắt gọn một hội thoại giữ **trong RAM** để CLI (`search` / `unread`) truy vấn
+/// qua IPC cục bộ mà không bao giờ ghi dữ liệu chat dạng rõ xuống đĩa.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CliThreadSummary {
+    pub id: String,
+    pub name: String,
+    pub alias: String,
+    pub kind: String,
+    pub unread: i64,
+    pub preview: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct CliQueryResponse {
+    pub ok: bool,
+    pub results: Vec<CliThreadSummary>,
+}
+
+fn cli_threads_slot() -> &'static std::sync::RwLock<Vec<CliThreadSummary>> {
+    static SLOT: std::sync::OnceLock<std::sync::RwLock<Vec<CliThreadSummary>>> =
+        std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::RwLock::new(Vec::new()))
+}
+
+/// Cập nhật bản chụp danh sách hội thoại trong RAM cho các truy vấn CLI `search` / `unread`.
+pub fn update_cli_threads_snapshot(items: Vec<CliThreadSummary>) {
+    if let Ok(mut guard) = cli_threads_slot().write() {
+        *guard = items;
+    }
+}
+
+/// Lọc hội thoại trong RAM theo từ khóa (tên/biệt danh/ID) và giới hạn `limit`.
+pub fn query_cli_search(query: &str, limit: usize) -> Vec<CliThreadSummary> {
+    let q = query.trim().to_lowercase();
+    let max = limit.clamp(1, 50);
+    let Ok(guard) = cli_threads_slot().read() else {
+        return Vec::new();
+    };
+    guard
+        .iter()
+        .filter(|t| {
+            q.is_empty()
+                || t.name.to_lowercase().contains(&q)
+                || t.alias.to_lowercase().contains(&q)
+                || t.id.contains(&q)
+        })
+        .take(max)
+        .cloned()
+        .collect()
+}
+
+/// Lấy danh sách hội thoại có tin nhắn chưa đọc (`unread > 0`) trong RAM.
+pub fn query_cli_unread(limit: usize) -> Vec<CliThreadSummary> {
+    let max = limit.clamp(1, 50);
+    let Ok(guard) = cli_threads_slot().read() else {
+        return Vec::new();
+    };
+    guard
+        .iter()
+        .filter(|t| t.unread > 0)
+        .take(max)
+        .cloned()
+        .collect()
+}
+
+/// Gửi truy vấn `search` hoặc `unread` tới tiến trình Zalux đang chạy qua IPC cục bộ.
+pub fn send_query_to_profile(
+    profile_id: &str,
+    line: &str,
+) -> Result<Vec<CliThreadSummary>, String> {
+    #[cfg(unix)]
+    {
+        use std::io::{Read as _, Write as _};
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+
+        let sock_path = unix_socket_path_for(profile_id);
+        let mut stream = UnixStream::connect(&sock_path)
+            .map_err(|_| format!("Hồ sơ '{profile_id}' chưa chạy."))?;
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        stream
+            .write_all(format!("{}\n", line.trim()).as_bytes())
+            .map_err(|e| format!("Không gửi được lệnh IPC: {e}"))?;
+        let _ = stream.flush();
+        let mut resp = String::new();
+        stream
+            .read_to_string(&mut resp)
+            .map_err(|e| format!("Không đọc được phản hồi IPC: {e}"))?;
+        let parsed: CliQueryResponse = serde_json::from_str(resp.trim())
+            .map_err(|e| format!("Phản hồi IPC không hợp lệ: {e}"))?;
+        Ok(parsed.results)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (profile_id, line);
+        Err("Truy vấn search/unread qua IPC hiện hỗ trợ Linux/macOS trước.".to_string())
+    }
+}
+
 /// Lệnh điều khiển gửi tới một tiến trình hồ sơ Zalux đang chạy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileIpcCmd {
@@ -579,11 +679,42 @@ fn acquire_unix(profile_id: &str, link: Option<&str>) -> Option<InstanceGuard> {
                     continue;
                 };
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
-                // 512 byte để chứa trọn dòng `OPEN_LINK <url>` (#239, trước đây 64).
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+                // 512 byte để chứa trọn dòng `OPEN_LINK <url>` / `SEARCH <limit> <query>`.
                 let mut buf = [0u8; 512];
                 let n = stream.read(&mut buf).unwrap_or(0);
-                let cmd = std::str::from_utf8(&buf[..n]).unwrap_or("");
-                dispatch_ipc_command(cmd);
+                let cmd = std::str::from_utf8(&buf[..n]).unwrap_or("").trim();
+                if let Some(rest) = cmd.strip_prefix("SEARCH ") {
+                    let mut parts = rest.splitn(2, ' ');
+                    let limit = parts
+                        .next()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(10);
+                    let query = parts.next().unwrap_or("");
+                    let payload = CliQueryResponse {
+                        ok: true,
+                        results: query_cli_search(query, limit),
+                    };
+                    if let Ok(json) = serde_json::to_string(&payload) {
+                        let _ = stream.write_all(format!("{json}\n").as_bytes());
+                        let _ = stream.flush();
+                    }
+                } else if let Some(rest) = cmd.strip_prefix("UNREAD") {
+                    let limit = rest
+                        .trim()
+                        .parse::<usize>()
+                        .unwrap_or(20);
+                    let payload = CliQueryResponse {
+                        ok: true,
+                        results: query_cli_unread(limit),
+                    };
+                    if let Ok(json) = serde_json::to_string(&payload) {
+                        let _ = stream.write_all(format!("{json}\n").as_bytes());
+                        let _ = stream.flush();
+                    }
+                } else {
+                    dispatch_ipc_command(cmd);
+                }
             }
         })
         .ok();
