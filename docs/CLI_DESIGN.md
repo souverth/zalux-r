@@ -12,12 +12,15 @@ Tài liệu này mô tả thiết kế gọn nhẹ, đa nền tảng và an toà
 | `zalux-r cli quit [--profile <id>]` | `q`, `stop` | Đóng tiến trình Zalux đang chạy |
 | `zalux-r cli help` | `h`, `-h`, `--help` | Hiển thị hướng dẫn |
 
-## 2. Thiết kế `cli search` (PR tiếp theo)
+## 2. Thiết kế `cli search` & `cli unread` (PR tiếp theo)
 
 ### Cú pháp
 ```bash
 zalux-r cli search <query> [--limit N] [--json] [--profile <id>]
 # Alias ngắn: zalux-r cli find <query>
+
+zalux-r cli unread [--limit N] [--json] [--profile <id>]
+# Alias ngắn: zalux-r cli u
 ```
 
 ### Nguyên tắc bảo mật & kiến trúc
@@ -26,13 +29,18 @@ Theo `AGENTS.md`:
 - CLI chỉ giao tiếp với **tiến trình Zalux đang chạy** qua IPC cục bộ riêng theo từng hồ sơ:
   - **Linux / macOS:** Unix domain socket sẵn có (`zalux-r.sock` / `zalux-r-<profile>.sock`, mode `0600`).
   - **Windows:** Named Pipe cục bộ theo hồ sơ (`\\.\pipe\zalux-r-<profile>`), chỉ cho phép tài khoản hiện tại.
-- Chỉ tìm trong **danh sách hội thoại/nhóm đã có sẵn trong `AppStore`** (không tìm tài khoản ẩn, không vượt quyền riêng tư, không gửi tin nhắn tự động).
+- Chỉ đọc **danh sách hội thoại/nhóm đã có sẵn trong `AppStore`** (không tìm tài khoản ẩn, không vượt quyền riêng tư, không gửi tin nhắn tự động).
 
 ### Giao thức JSON 1 dòng (Request–Response)
 
-Request từ CLI:
+Request tìm kiếm:
 ```json
 {"cmd":"search","query":"nhom dev","limit":10}
+```
+
+Request xem danh sách chưa đọc:
+```json
+{"cmd":"unread","limit":20}
 ```
 
 Response từ tiến trình Zalux:
@@ -40,13 +48,13 @@ Response từ tiến trình Zalux:
 {
   "ok": true,
   "results": [
-    {"id":"123456789","name":"Nhóm Dev","kind":"group","unread":3},
-    {"id":"987654321","name":"Nguyễn Văn A","kind":"user","unread":0}
+    {"id":"123456789","name":"Nhóm Dev","kind":"group","unread":3,"preview":"Đẩy bản mới lên rồi"},
+    {"id":"987654321","name":"Nguyễn Văn A","kind":"user","unread":1,"preview":"Gặp nhau 3h nhé"}
   ]
 }
 ```
 
-- Giới hạn `limit` mặc định `10` (tối đa `50`).
+- Giới hạn `limit` mặc định `10` cho `search`, `20` cho `unread` (tối đa `50`).
 - Timeout đọc/ghi `500ms`, không bao giờ chặn luồng UI chính.
 - Sau khi chọn kết quả, launcher gọi `zalux-r cli open <id>` để nhảy thẳng vào đúng cuộc trò chuyện.
 
